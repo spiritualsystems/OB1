@@ -8,6 +8,12 @@ supabase/
 .agent/
 .claude.json
 
+# Private brand content (Ra's ingestion tree — never committed to public repo)
+/data/
+
+# Private brand-voice skills (project-scoped, reference Ra's private corpus)
+.claude/skills/brand-*.md
+
 # Python caches
 __pycache__/
 *.pyc

@@ -1,0 +1,14 @@
+{
+  "name": "brand-ingestion",
+  "version": "0.1.0",
+  "description": "Shared ingestion library for Fathom, YouTube, Discord → Open Brain with first-person chunking and brand-wiki metadata",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.0",
+    "dotenv": "^16.4.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
