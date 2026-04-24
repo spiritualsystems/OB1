@@ -32,7 +32,7 @@
 import { readFile, writeFile, mkdir, readdir, stat, access } from "node:fs/promises";
 import { constants as FS } from "node:fs";
 import { dirname, join, basename, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -230,7 +230,7 @@ async function main() {
   return { entities: entResults.length, topics: topResults.length, byCategory: byCat };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   main().catch((err) => {
     console.error("FATAL:", err);
     process.exit(1);

@@ -73,6 +73,10 @@ async function llmClassify({ transcriptSample, title, calendarGuess, speakerVerd
       body: JSON.stringify({
         model: llmConfig.classifierModel,
         temperature: 0,
+        // Classifier returns a tiny JSON object ({"source_type": "...", "reason": "..."}).
+        // Explicit max_tokens so OpenRouter's pre-flight balance check doesn't reserve
+        // the model's full context window (causes 402 on low-balance accounts).
+        max_tokens: 500,
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: SYSTEM_PROMPT },

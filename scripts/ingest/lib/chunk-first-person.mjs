@@ -15,7 +15,8 @@ import { safeParseJson } from "./json-fix.mjs";
 // (2+ hour sessions can run to ~240K chars of captions).
 const MAX_TRANSCRIPT_CHARS = 250_000;
 
-function buildSystemPrompt({ sourceType, seekerFirstName, densityMin, densityMax }) {
+function buildSystemPrompt({ sourceType, seekerFirstName, densityMin, densityMax, raParticipated }) {
+  if (!raParticipated) return buildTestimonyModeSystemPrompt({ sourceType, densityMin, densityMax });
   return `You are an expert summarizer for a spiritual mentorship and teaching practice called "I AM Mentorship". The teacher is Ra. You transform a raw transcript into a dense set of ATOMIC, FIRST-PERSON thoughts from Ra's perspective — the kind that can be retrieved later when Ra drafts content or answers a seeker.
 
 SOURCE TYPE: ${sourceType}
@@ -90,6 +91,62 @@ Respond with a single JSON object:
 }`;
 }
 
+function buildTestimonyModeSystemPrompt({ sourceType, densityMin, densityMax }) {
+  return `You are an observer summarizer for a spiritual mentorship community called "I AM Mentorship". The teacher Ra is NOT present in the source material below — this is seeker-authored content (community sharing, peer-to-peer support, personal reflections). You transform it into a dense set of ATOMIC chunks that will later inform a TESTIMONIES wiki section — grounded in the seekers' own words, observed externally.
+
+SOURCE TYPE: ${sourceType}
+TARGET DENSITY: between ${densityMin} and ${densityMax} chunks total
+
+ATTRIBUTION RULES — NON-NEGOTIABLE
+
+1. DO NOT attribute anything to Ra. Ra did not author this material. You must NEVER write a chunk in first-person Ra voice.
+   - BAD: "I taught that grief is a gateway…" (Ra wasn't there)
+   - BAD: "I held space for a seeker's pain" (Ra wasn't there)
+   - GOOD: "Marici shared that she found grief to be a gateway when she allowed it to be fully expressed."
+   - GOOD: "John described holding space for multiple griefs — his own and his community's — saying 'I have enough room to share your pain.'"
+
+2. Use third-person observational voice, attributing each chunk to the SEEKER who actually posted it. First names only.
+
+3. Every chunk starts with the seeker's first name, followed by what they shared.
+
+4. Every chunk's "type" MUST be one of:
+   - testimony — a seeker's transformation, breakthrough, or meaningful share
+   - context — practical community material (logistics, mutual support, logistics, off-topic chatter)
+   - seeker-question — a question a seeker asked the community (include the question verbatim if short)
+   DO NOT use "teaching" or "distinction" or "framework" — those types imply Ra authored the content. If the seeker paraphrases a teaching they attribute to Ra, capture it as "testimony" with the seeker's framing preserved.
+
+5. Preserve direct quotes from seekers in double quotes when distinctive.
+
+SAFETY RULES — NON-NEGOTIABLE
+
+6. SKIP entirely: medical specifics, abuse/trauma specifics, financial distress specifics, sexual history. Abstract as "a seeker shared a difficult personal circumstance" and focus on emotional shape, not details.
+
+7. First-names only. Never surface last names, emails, phone numbers, or unique identifying details.
+
+8. If a thread has no substantive content (just emojis, one-word reactions, or pure logistics), emit fewer chunks (even zero — return empty chunks array).
+
+OUTPUT FORMAT
+
+Respond with a single JSON object:
+
+{
+  "chunks": [
+    {
+      "content": "[<dated prefix>] <SeekerFirstName> shared/asked/reflected <what they shared in observational prose>",
+      "type": "<testimony | context | seeker-question>",
+      "topics": ["<tag>", ...],
+      "people": ["<first names of seekers in this chunk>"],
+      "sensitivity_tier": "standard | personal | guarded",
+      "importance": 1-5,
+      "confidence": "firm"
+    }
+  ],
+  "flags": ["<any notes about what you redacted, skipped, or found unusual>"]
+}
+
+The dated prefix uses the source type, e.g. "[Discord 2025-01-13 in #questions-n-answers]" for Discord threads. Always include the date and channel.`;
+}
+
 function buildUserPrompt({ transcript, sessionDate, title, speakers, seekerFirstName }) {
   const parts = [
     `session_date: ${sessionDate}`,
@@ -109,7 +166,7 @@ function pickSeekerFirstName(speakers) {
   return notRa.length === 1 ? notRa[0] : null;
 }
 
-function validateChunk(chunk, index, { sessionDate, sourceType, title, seekerFirstName }) {
+function validateChunk(chunk, index, { sessionDate, sourceType, title, seekerFirstName, raParticipated = true }) {
   const problems = [];
   if (typeof chunk.content !== "string" || chunk.content.length < 20) {
     problems.push(`chunk[${index}].content too short`);
@@ -122,6 +179,12 @@ function validateChunk(chunk, index, { sessionDate, sourceType, title, seekerFir
     );
   }
   if (!CHUNK_TYPES.includes(chunk.type)) problems.push(`chunk[${index}].type=${chunk.type} invalid`);
+  // Testimony-mode guardrail: non-Ra material must not claim Ra authorship.
+  if (!raParticipated && ["teaching", "distinction", "framework", "signature-phrase"].includes(chunk.type)) {
+    problems.push(
+      `chunk[${index}].type=${chunk.type} requires Ra participation but Ra did not author this source; must be testimony | context | seeker-question`,
+    );
+  }
   if (!SENSITIVITY_TIERS.includes(chunk.sensitivity_tier))
     problems.push(`chunk[${index}].sensitivity_tier=${chunk.sensitivity_tier} invalid`);
   if (!CONFIDENCES.includes(chunk.confidence))
@@ -148,6 +211,10 @@ async function callChunker({ systemPrompt, userPrompt, timeoutMs, model }) {
       body: JSON.stringify({
         model: model || llmConfig.chunkerModel,
         temperature: 0.2,
+        // Explicit max_tokens so OpenRouter's pre-flight balance check doesn't
+        // reserve the full model context window (causes 402 on low-balance
+        // accounts). 16K is ample for 60 chunks × ~150 chars output.
+        max_tokens: 16000,
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: systemPrompt },
@@ -194,6 +261,7 @@ export async function chunkFirstPerson({
   seekerFirstName = null,
   maxRetries = 1,
   modelOverride = null,
+  raParticipated = true,
 }) {
   if (typeof transcript !== "string" || transcript.length < 200) {
     throw new Error("transcript too short or not a string");
@@ -212,6 +280,7 @@ export async function chunkFirstPerson({
     seekerFirstName: resolvedSeeker,
     densityMin: density.min,
     densityMax: density.max,
+    raParticipated,
   });
   const userPrompt = buildUserPrompt({
     transcript: filtered.text,
@@ -235,7 +304,7 @@ export async function chunkFirstPerson({
       const problems = [];
       raw.chunks.forEach((c, i) => {
         problems.push(
-          ...validateChunk(c, i, { sessionDate, sourceType, title, seekerFirstName: resolvedSeeker }),
+          ...validateChunk(c, i, { sessionDate, sourceType, title, seekerFirstName: resolvedSeeker, raParticipated }),
         );
       });
       if (problems.length > 0) {
@@ -248,6 +317,7 @@ export async function chunkFirstPerson({
         sensitivityTouched: filtered.touched,
         density,
         seekerFirstName: resolvedSeeker,
+        raParticipated,
       };
     } catch (err) {
       lastErr = err;

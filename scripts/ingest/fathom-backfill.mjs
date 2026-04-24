@@ -124,6 +124,23 @@ function slugFromFilename(file) {
   return basename(file, ".md");
 }
 
+function inferRaParticipation({ meta, speakers }) {
+  // Discord frontmatter carries an explicit ra_message_count; trust it.
+  if (typeof meta.ra_message_count === "number") {
+    return meta.ra_message_count > 0;
+  }
+  // For Fathom and YouTube, Ra is the teacher by construction unless the
+  // speaker list explicitly excludes him. Normalize + match against common
+  // Ra handles.
+  const lowered = speakers.map((s) => String(s).toLowerCase());
+  const raAliases = new Set(["ra", "ra netjer", "ra.netjer"]);
+  if (lowered.some((s) => raAliases.has(s))) return true;
+  // Default: for youtube and fathom, assume Ra participates (his own channels).
+  // For Discord, if ra_message_count is missing, default to FALSE (safer to
+  // testimony-mode than misattribute).
+  return meta.source !== "discord" && meta.calendar_guess !== "discord_thread";
+}
+
 // --- sync file persistence -------------------------------------------------
 
 async function loadSync(syncFile) {
@@ -172,12 +189,17 @@ async function processTranscript({ file, slug, args }) {
   const speakers = firstNamesOnly(classification.speakerVerdict.speakers);
 
   // 2. Chunk (redact → first-person recast → validate).
+  //    For Discord threads, check if Ra actually participated — if not, chunker
+  //    switches to testimony mode (no first-person Ra voice, no teaching/distinction
+  //    types, strict attribution to seeker first names).
+  const raParticipated = inferRaParticipation({ meta, speakers });
   const chunked = await chunkFirstPerson({
     transcript: body,
     sourceType: classification.sourceType,
     sessionDate: meta.session_date,
     title: meta.title ?? null,
     speakers,
+    raParticipated,
   });
 
   // 3. Build payload for captureBatch.
